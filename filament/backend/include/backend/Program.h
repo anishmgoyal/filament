@@ -120,6 +120,10 @@ public:
 
     Program& multiview(bool multiview) noexcept;
 
+    // For ahead-of-time shader compilation in Vulkan, this info is
+    // required at program creation time.
+    Program& rasterState(backend::RasterState rasterState) noexcept;
+
     // For ES2 support only...
     Program& uniforms(uint32_t index, utils::CString name, UniformInfo uniforms);
     Program& attributes(AttributesInfo attributes) noexcept;
@@ -200,6 +204,8 @@ private:
     // For ES2 support only
     AttributesInfo mAttributes;
     BindingUniformsInfo mBindingUniformsInfo;
+
+    backend::RasterState mRasterState;
 
     // Indicates the current engine was initialized with multiview stereo, and the variant for this
     // program contains STE flag. This will be referred later for the OpenGL shader compiler to

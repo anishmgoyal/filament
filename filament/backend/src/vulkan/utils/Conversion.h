@@ -111,6 +111,12 @@ inline VkPrimitiveTopology getPrimitiveTopology(PrimitiveType pt) noexcept {
     }
 }
 
+inline uint32_t getViewMask(StereoscopicType stereoscopicType, uint8_t viewCount) {
+   return stereoscopicType == StereoscopicType::MULTIVIEW ?
+            (1 << viewCount) - 1 : 0;
+}
+
+
 }// namespace filament::backend::fvkutils
 
 #endif// TNT_FILAMENT_BACKEND_VULKAN_UTILS_CONVERSION_H

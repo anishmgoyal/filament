@@ -391,6 +391,271 @@ void VulkanPipelineCache::asyncPrewarmCache(
         });
 }
 
+VkPipeline VulkanPipelineCache::createVertexInputLibrary(VertexInputKey key) {
+    VkGraphicsPipelineLibraryCreateInfoEXT libraryInfo = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT,
+        .pNext = nullptr,
+        .flags = VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT,
+    };
+
+    VkPipelineInputAssemblyStateCreateInfo inputAssemblyState = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = (VkPrimitiveTopology) key.topology,
+    };
+
+    VkPipelineVertexInputStateCreateInfo vertexInputState;
+    VkVertexInputAttributeDescription vertexAttributes[VERTEX_ATTRIBUTE_COUNT];
+    VkVertexInputBindingDescription vertexBuffers[VERTEX_ATTRIBUTE_COUNT];
+    uint32_t numVertexAttribs = 0;
+    uint32_t numVertexBuffers = 0;
+
+    for (uint32_t i = 0; i < VERTEX_ATTRIBUTE_COUNT; i++) {
+        if (key.vertexAttributes[i].format > 0) {
+            vertexAttributes[numVertexAttribs++] = key.vertexAttributes[i];
+        }
+        if (key.vertexBuffers[i].stride > 0) {
+            vertexBuffers[numVertexBuffers++] = key.vertexBuffers[i];
+        }
+    }
+    vertexInputState = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .vertexBindingDescriptionCount = numVertexBuffers,
+        .pVertexBindingDescriptions = vertexBuffers,
+        .vertexAttributeDescriptionCount = numVertexAttribs,
+        .pVertexAttributeDescriptions = vertexAttributes,
+    };
+
+    VkGraphicsPipelineCreateInfo createInfo = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .pNext = &libraryInfo,
+        .flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT,
+        .pVertexInputState = &vertexInputState,
+        .pInputAssemblyState = &inputAssemblyState,
+    };
+
+    VkPipeline library;
+    VkResult result = vkCreateGraphicsPipelines(mDevice, mPipelineCache, 1, &createInfo, VKALLOC, &library);
+    if (result != VK_SUCCESS) {
+        FVK_LOGE << "Failed to create vertex input library: " << result;
+        return VK_NULL_HANDLE;
+    }
+    return library;
+}
+
+VkPipeline VulkanPipelineCache::createVertexShaderLibrary(VertexShaderKey key) {
+    VkPipelineShaderStageCreateInfo stage {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        .stage = VK_SHADER_STAGE_VERTEX_BIT,
+        .module = key.vertexShader,
+        .pName = "main",
+    };
+
+    VkPipelineViewportStateCreateInfo viewportState = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        .viewportCount = 1,
+        .scissorCount = 1,
+    };
+
+    VkPipelineRenderingCreateInfo renderingInfo{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+        .viewMask = fvkutils::getViewMask(key.stereoscopicType, key.stereoscopicViewCount),
+    };
+
+    VkDynamicState enabledDynamicStates[]{
+        VK_DYNAMIC_STATE_VIEWPORT,
+        VK_DYNAMIC_STATE_SCISSOR,
+    };
+
+    VkPipelineDynamicStateCreateInfo dynamicState{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .dynamicStateCount = sizeof(enabledDynamicStates) / sizeof(enabledDynamicStates[0]),
+        .pDynamicStates = enabledDynamicStates,
+    };
+
+    auto& raster = key.rasterState;
+    VkPipelineRasterizationStateCreateInfo rasterState{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .depthClampEnable = raster.depthClamp,
+        .rasterizerDiscardEnable = VK_FALSE,
+        .polygonMode = VK_POLYGON_MODE_FILL,
+        .cullMode = raster.cullMode,
+        .frontFace = raster.frontFace,
+        .depthBiasEnable = raster.depthBiasEnable,
+        .depthBiasConstantFactor = raster.depthBiasConstantFactor,
+        .depthBiasClamp = 0.0f,
+        .depthBiasSlopeFactor = raster.depthBiasSlopeFactor,
+        .lineWidth = 1.0f,
+    };
+
+    VkGraphicsPipelineLibraryCreateInfoEXT libraryInfo = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT,
+        .pNext = &renderingInfo,
+        .flags = VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT,
+    };
+
+    VkGraphicsPipelineCreateInfo createInfo = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .pNext = &libraryInfo,
+        .flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT,
+        .stageCount = 1,
+        .pStages = &stage,
+        .pViewportState = &viewportState,
+        .pRasterizationState = &rasterState,
+        .pDynamicState = &dynamicState,
+        .layout = key.layout,
+        .renderPass = VK_NULL_HANDLE, // Dynamic rendering
+        .subpass = 0,
+    };
+
+    VkPipeline library;
+    VkResult result = vkCreateGraphicsPipelines(mDevice, mPipelineCache, 1, &createInfo, VKALLOC, &library);
+    if (result != VK_SUCCESS) {
+        FVK_LOGE << "Failed to create shader library: " << result;
+        return VK_NULL_HANDLE;
+    }
+    return library;
+}
+
+VkPipeline VulkanPipelineCache::createFragmentShaderLibrary(FragmentShaderKey key) {
+    VkPipelineShaderStageCreateInfo stage {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+        .module = key.fragmentShader,
+        .pName = "main",
+    };
+
+    VkPipelineDepthStencilStateCreateInfo depthStencilState = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = isDepthTestEnabled(key.rasterState) ? VK_TRUE : VK_FALSE,
+        .depthWriteEnable = key.rasterState.depthWriteEnable,
+        .depthCompareOp = fvkutils::getCompareOp(key.rasterState.depthCompareOp),
+        .depthBoundsTestEnable = VK_FALSE,
+        .stencilTestEnable = isStencilTestEnabled(key.stencilState) ? VK_TRUE : VK_FALSE,
+        .minDepthBounds = 0.0f,
+        .maxDepthBounds = 0.0f,
+    };
+
+    const StencilState& stencil = key.stencilState;
+    depthStencilState.front = {
+        .failOp = fvkutils::getStencilOp(stencil.front.stencilOpStencilFail),
+        .passOp = fvkutils::getStencilOp(stencil.front.stencilOpDepthStencilPass),
+        .depthFailOp = fvkutils::getStencilOp(stencil.front.stencilOpDepthFail),
+        .compareOp = fvkutils::getCompareOp(stencil.front.stencilFunc),
+        .compareMask = stencil.front.readMask,
+        .writeMask = (uint32_t) (stencil.stencilWrite ? stencil.front.writeMask : 0u),
+        .reference = (uint32_t) stencil.front.ref,
+    };
+    depthStencilState.back = {
+        .failOp = fvkutils::getStencilOp(stencil.back.stencilOpStencilFail),
+        .passOp = fvkutils::getStencilOp(stencil.back.stencilOpDepthStencilPass),
+        .depthFailOp = fvkutils::getStencilOp(stencil.back.stencilOpDepthFail),
+        .compareOp = fvkutils::getCompareOp(stencil.back.stencilFunc),
+        .compareMask = stencil.back.readMask,
+        .writeMask = (uint32_t) (stencil.stencilWrite ? stencil.back.writeMask : 0u),
+        .reference = (uint32_t) stencil.back.ref,
+    };
+
+    VkPipelineRenderingCreateInfo renderingInfo{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+        .viewMask = fvkutils::getViewMask(key.stereoscopicType, key.stereoscopicViewCount),
+    };
+
+    VkGraphicsPipelineLibraryCreateInfoEXT libraryInfo = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT,
+        .pNext = &renderingInfo,
+        .flags = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT,
+    };
+
+    VkGraphicsPipelineCreateInfo createInfo = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .pNext = &libraryInfo,
+        .flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT,
+        .stageCount = 1,
+        .pStages = &stage,
+        .pDepthStencilState = &depthStencilState,
+        .layout = key.layout,
+        .renderPass = VK_NULL_HANDLE, // Dynamic rendering
+        .subpass = 0,
+        // Note: multisample state is omitted because sample shading is disabled. If enabled, it must be included.
+    };
+
+    VkPipeline library;
+    VkResult result = vkCreateGraphicsPipelines(mDevice, mPipelineCache, 1, &createInfo, VKALLOC, &library);
+    if (result != VK_SUCCESS) {
+        FVK_LOGE << "Failed to create shader library: " << result;
+        return VK_NULL_HANDLE;
+    }
+    return library;
+}
+
+VkPipeline VulkanPipelineCache::createFragmentOutputLibrary(FragmentOutputKey key) {
+    assert_invariant(key.rasterState.colorTargetCount == key.colorAttachmentFormats.size());
+
+    VkPipelineColorBlendAttachmentState colorBlendAttachments[MRT::MAX_SUPPORTED_RENDER_TARGET_COUNT];
+    VkPipelineColorBlendStateCreateInfo colorBlendState = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .attachmentCount = key.rasterState.colorTargetCount,
+        .pAttachments = colorBlendAttachments,
+    };
+
+    const RasterState& raster = key.rasterState;
+    colorBlendAttachments[0] = {
+        .blendEnable = raster.blendEnable,
+        .srcColorBlendFactor = raster.srcColorBlendFactor,
+        .dstColorBlendFactor = raster.dstColorBlendFactor,
+        .colorBlendOp = (VkBlendOp) raster.colorBlendOp,
+        .srcAlphaBlendFactor = raster.srcAlphaBlendFactor,
+        .dstAlphaBlendFactor = raster.dstAlphaBlendFactor,
+        .alphaBlendOp = (VkBlendOp) raster.alphaBlendOp,
+        .colorWriteMask = raster.colorWriteMask,
+    };
+    // Filament assumes a constant blend-state for all attachments.
+    for (uint32_t i = 1; i < colorBlendState.attachmentCount; ++i) {
+        colorBlendAttachments[i] = colorBlendAttachments[0];
+    }
+
+    VkPipelineMultisampleStateCreateInfo multisampleState = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .rasterizationSamples = (VkSampleCountFlagBits) raster.rasterizationSamples,
+        .sampleShadingEnable = VK_FALSE,
+        .minSampleShading = 0.0f,
+        .alphaToCoverageEnable = raster.alphaToCoverageEnable,
+        .alphaToOneEnable = VK_FALSE,
+    };
+
+    VkPipelineRenderingCreateInfo renderingInfo{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+        .colorAttachmentCount = static_cast<uint32_t>(key.colorAttachmentFormats.size()),
+        .pColorAttachmentFormats = key.colorAttachmentFormats.data(),
+        .depthAttachmentFormat = key.depthAttachmentFormat,
+        .stencilAttachmentFormat = key.stencilAttachmentFormat,
+    };
+
+    VkGraphicsPipelineLibraryCreateInfoEXT libraryInfo = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT,
+        .pNext = &renderingInfo,
+        .flags = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT,
+    };
+
+    VkGraphicsPipelineCreateInfo createInfo = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .pNext = &libraryInfo,
+        .flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT,
+        .pMultisampleState = &multisampleState,
+        .pColorBlendState = &colorBlendState,
+        .renderPass = VK_NULL_HANDLE, // Dynamic render passes
+        .subpass = 0,
+    };
+
+    VkPipeline library;
+    VkResult result = vkCreateGraphicsPipelines(mDevice, mPipelineCache, 1, &createInfo, VKALLOC, &library);
+    if (result != VK_SUCCESS) {
+        FVK_LOGE << "Failed to create fragment output library: " << result;
+        return VK_NULL_HANDLE;
+    }
+    return library;
+}
+
 VkPipeline VulkanPipelineCache::createPipeline(
         const PipelineKey& key, const PipelineDynamicOptions& dynamicOptions) noexcept {
     assert_invariant(key.shaders[0] && "Vertex shader is not bound.");
@@ -610,8 +875,8 @@ VkPipeline VulkanPipelineCache::createPipeline(
         renderingInfo.stencilAttachmentFormat = VK_FORMAT_UNDEFINED;
         // If multiview, create a bitmask with bits representing each enabled view set to 1;
         // otherwise, set the view mask to 0.
-        renderingInfo.viewMask = dynamicOptions.stereoscopicType == StereoscopicType::MULTIVIEW ?
-            (1 << dynamicOptions.stereoscopicViewCount) - 1 : 0;
+        renderingInfo.viewMask = fvkutils::getViewMask(
+            dynamicOptions.stereoscopicType, dynamicOptions.stereoscopicViewCount);
 
         if (hasFragmentShader) {
             renderingInfo.colorAttachmentCount = 1;

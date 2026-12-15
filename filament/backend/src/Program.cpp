@@ -104,6 +104,11 @@ Program& Program::multiview(bool const multiview) noexcept {
     return *this;
 }
 
+Program& Program::rasterState(backend::RasterState const rasterState) noexcept {
+    mRasterState = rasterState;
+    return *this;
+}
+
 io::ostream& operator<<(io::ostream& out, const Program& builder) {
     out << "Program{";
     if (builder.mLogger) {

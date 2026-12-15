@@ -260,6 +260,43 @@ private:
         return createPipeline(key, {});
     }
 
+    struct VertexInputKey {
+        uint16_t topology;
+        VertexInputAttributeDescription vertexAttributes[VERTEX_ATTRIBUTE_COUNT];
+        VertexInputBindingDescription vertexBuffers[VERTEX_ATTRIBUTE_COUNT];
+    };
+
+    struct VertexShaderKey {
+        VkShaderModule vertexShader;
+        VkPipelineLayout layout;
+        RasterState rasterState;
+        StereoscopicType stereoscopicType;
+        uint8_t stereoscopicViewCount;
+    };
+
+    struct FragmentShaderKey {
+        VkShaderModule fragmentShader;
+        RasterState rasterState;
+        StencilState stencilState;
+        VkPipelineLayout layout;
+        StereoscopicType stereoscopicType;
+        uint8_t stereoscopicViewCount;
+    };
+
+    struct FragmentOutputKey {
+        RasterState rasterState;
+        utils::FixedCapacityVector<VkFormat> colorAttachmentFormats;
+        VkFormat depthAttachmentFormat;
+        VkFormat stencilAttachmentFormat;
+    };
+
+    VkPipeline createVertexInputLibrary(VertexInputKey key);
+    // Note: technically this is all pre-rasterization shaders, but we only support
+    // vertex shaders.
+    VkPipeline createVertexShaderLibrary(VertexShaderKey key);
+    VkPipeline createFragmentShaderLibrary(FragmentShaderKey key);
+    VkPipeline createFragmentOutputLibrary(FragmentOutputKey key);
+
     // These helpers all return unstable pointers that should not be stored.
     VkPipeline createPipeline(const PipelineKey& key, const PipelineDynamicOptions& dynamicOptions) noexcept;
 
