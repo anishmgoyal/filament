@@ -133,6 +133,26 @@ private:
             uint32_t yoffset, uint32_t zoffset, uint32_t width, uint32_t height, uint32_t depth,
             PixelBufferDescriptor&& data);
 
+    // Builds information about a render pass based on the render target, and begins it.
+    // - commandBuffer: the command buffer being written
+    // - params: information about the render pass being started, including things like load ops, store ops, etc
+    // - rpKey: an adjusted key for the render pass that has information about color targets, etc. may differ from the
+    //         renderTarget's rpKey
+    // - renderTarget: information about what the render pass is writing to
+    // - clearBufferFlags: flags describing which attachments are to be cleared (e.g. COLOR0..., DEPTH, STENCIL)
+    void beginStaticRenderPass(VulkanCommandBuffer* commandBuffer, RenderPassParams const& params,
+        VulkanFboCache::RenderPassKey const& rpKey, resource_ptr<VulkanRenderTarget> renderTarget,
+        TargetBufferFlags clearBufferFlags);
+
+    // Begins a dynamic rendering block based on a render target.
+    // - commandBuffer: the command buffer being written
+    // - params: information about the render pass being started, including things like load ops, store ops, etc
+    // - rpKey: an adjusted key for the render pass that has information about color targets, etc. may differ from the
+    //         renderTarget's rpKey
+    // - renderTarget: information about what the render pass is writing to
+    void beginDynamicRendering(VulkanCommandBuffer* commandBuffer, RenderPassParams const& params,
+        VulkanFboCache::RenderPassKey const& rpKey, resource_ptr<VulkanRenderTarget> renderTarget);
+
     // Common preamble for indexed and non-indexed draws: handles deferred pipeline-layout
     // binding (for external samplers) and commits descriptor sets.
     void prepareDraw();

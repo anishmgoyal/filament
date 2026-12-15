@@ -113,6 +113,18 @@ VkFormat VulkanAttachment::getFormat() const {
     return texture ? texture->getVkFormat() : VK_FORMAT_UNDEFINED;
 }
 
+fvkutils::ClearColorKind VulkanAttachment::getClearColorKind() const {
+    // External / swap chain textures report TextureFormat::UNUSED, which is treated as float.
+    TextureFormat const format = texture ? texture->format : TextureFormat::UNUSED;
+    if (isUnsignedIntFormat(format)) {
+        return fvkutils::ClearColorKind::UnsignedInt;
+    }
+    if (isSignedIntFormat(format)) {
+        return fvkutils::ClearColorKind::SignedInt;
+    }
+    return fvkutils::ClearColorKind::Float;
+}
+
 VulkanLayout VulkanAttachment::getLayout() const {
     return texture ? texture->getLayout(layer, level) : VulkanLayout::UNDEFINED;
 }

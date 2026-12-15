@@ -111,6 +111,50 @@ inline VkPrimitiveTopology getPrimitiveTopology(PrimitiveType pt) noexcept {
     }
 }
 
+// Cached classification of each color attachment's clear semantics. Computed once when the
+// attachment is bound to the render target and used on the clear path.
+enum class ClearColorKind : uint8_t { Float, SignedInt, UnsignedInt };
+
+// Provides for conversion of a ClearColorValue to a VkClearValue, based on the above
+// data types.
+inline VkClearValue convertToVkClearValue(ClearColorKind kind, const ClearColorValue& clearColor) {
+    switch (kind) {
+        case ClearColorKind::Float:
+            return VkClearValue {
+                .color = {
+                    .float32 = {
+                        static_cast<float>(clearColor.r),
+                        static_cast<float>(clearColor.g),
+                        static_cast<float>(clearColor.b),
+                        static_cast<float>(clearColor.a),
+                    },
+                },
+            };
+        case ClearColorKind::SignedInt:
+            return VkClearValue {
+                .color = {
+                    .int32 = {
+                        static_cast<int32_t>(clearColor.r),
+                        static_cast<int32_t>(clearColor.g),
+                        static_cast<int32_t>(clearColor.b),
+                        static_cast<int32_t>(clearColor.a),
+                    },
+                },
+            };
+        case ClearColorKind::UnsignedInt:
+            return VkClearValue {
+                .color = {
+                    .uint32 = {
+                        static_cast<uint32_t>(clearColor.r),
+                        static_cast<uint32_t>(clearColor.g),
+                        static_cast<uint32_t>(clearColor.b),
+                        static_cast<uint32_t>(clearColor.a),
+                    },
+                },
+            };
+    }
+}
+
 }// namespace filament::backend::fvkutils
 
 #endif// TNT_FILAMENT_BACKEND_VULKAN_UTILS_CONVERSION_H

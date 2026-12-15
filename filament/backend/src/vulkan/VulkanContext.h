@@ -18,6 +18,7 @@
 #define TNT_FILAMENT_BACKEND_VULKANCONTEXT_H
 
 #include "vulkan/memory/ResourcePointer.h"
+#include "vulkan/utils/Conversion.h"
 #include "vulkan/utils/Definitions.h"
 #include "vulkan/utils/Image.h"
 
@@ -51,6 +52,8 @@ struct VulkanAttachment {
     bool isDepth() const;
     VkImage getImage() const;
     VkFormat getFormat() const;
+    // How a clear color for this attachment must be interpreted, based on the texture format.
+    fvkutils::ClearColorKind getClearColorKind() const;
     VulkanLayout getLayout() const;
     VkExtent2D getExtent2D() const;
     VkImageView getImageView();

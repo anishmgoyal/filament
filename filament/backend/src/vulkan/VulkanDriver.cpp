@@ -2250,6 +2250,136 @@ void VulkanDriver::compilePrograms(CompilerPriorityQueue priority,
     }
 }
 
+void VulkanDriver::beginStaticRenderPass(VulkanCommandBuffer* commandBuffer, RenderPassParams const& params,
+        VulkanFboCache::RenderPassKey const& rpKey, resource_ptr<VulkanRenderTarget> renderTarget,
+        TargetBufferFlags clearBufferFlags) {
+    fvkmemory::resource_ptr<VulkanRenderPass> renderPass = mFramebufferCache.getRenderPass(rpKey,
+            VulkanRenderTarget::getRenderPassAttachmentOps(rpKey), &mResourceManager);
+    mPipelineCache.bindRenderPass(renderPass, 0);
+
+    VulkanFboCache::FboKey fbkey = renderTarget->getFboKey();
+    fbkey.renderPass = renderPass->getVkRenderPass();
+    fbkey.layers = 1;
+
+    fvkmemory::resource_ptr<VulkanFramebuffer> vkfb =
+            mFramebufferCache.getFramebuffer(fbkey, &mResourceManager, renderTarget);
+
+    commandBuffer->acquire(renderPass);
+    commandBuffer->acquire(vkfb);
+
+    // Assign a label to the framebuffer for debugging purposes.
+    if (UTILS_UNLIKELY(mContext.isDebugUtilsNamesEnabled())) {
+        auto const topMarker = mCommands.getTopGroupMarker();
+        if (!topMarker.empty()) {
+            uint64_t fbVk = (uint64_t) vkfb->getVkFramebuffer();
+            uint64_t renderPassVk = (uint64_t) renderPass->getVkRenderPass();
+            mContext.getDebugUtils().setName(VK_OBJECT_TYPE_FRAMEBUFFER, fbVk, topMarker.c_str());
+            mContext.getDebugUtils().setName(VK_OBJECT_TYPE_RENDER_PASS, renderPassVk,
+                    topMarker.c_str());
+        }
+    }
+
+    VkClearValue clearValues[
+            MRT::MAX_SUPPORTED_RENDER_TARGET_COUNT + MRT::MAX_SUPPORTED_RENDER_TARGET_COUNT +
+            1] = {};
+    uint8_t clearValueCount = 0;
+    if (clearBufferFlags != TargetBufferFlags::NONE) {  // IE if there's a buffer being cleared
+        // NOTE: clearValues must be populated in the same order as the attachments array in
+        // VulkanFboCache::getFramebuffer. Values must be provided regardless of whether Vulkan is
+        // actually clearing that particular target.
+        for (int i = 0; i < MRT::MAX_SUPPORTED_RENDER_TARGET_COUNT; i++) {
+            if (fbkey.color[i]) {
+                clearValues[clearValueCount] =
+                    fvkutils::convertToVkClearValue(
+                        renderTarget->getColor(clearValueCount).getClearColorKind(), params.clearColor);
+                ++clearValueCount;
+            }
+        }
+        // Resolve attachments are not cleared but still have entries in the list, so skip over them.
+        for (int i = 0; i < MRT::MAX_SUPPORTED_RENDER_TARGET_COUNT; i++) {
+            if (rpKey.needsResolveMask & (1u << i)) {
+                ++clearValueCount;
+            }
+        }
+        if (fbkey.depthStencil) {
+            clearValues[clearValueCount++].depthStencil =
+                {(float) params.clearDepth, params.clearStencil};
+        }
+    }
+
+    VkRenderPassBeginInfo info {
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+        .pNext = nullptr,
+        .renderPass = renderPass->getVkRenderPass(),
+        .framebuffer = vkfb->getVkFramebuffer(),
+        .renderArea = {.offset = {0, 0}, .extent = renderTarget->getExtent()},
+        .clearValueCount = clearValueCount,
+        .pClearValues = clearValues,
+    };
+
+    renderTarget->transformClientRectToPlatform(&info.renderArea);
+    vkCmdBeginRenderPass(commandBuffer->buffer(), &info, VK_SUBPASS_CONTENTS_INLINE);
+
+    mCurrentRenderPass = VulkanRenderPassContext{
+        .commandBuffer = commandBuffer,
+        .renderTarget = renderTarget,
+        .renderPass = renderPass,
+        .params = params,
+        .currentSubpass = 0,
+    };
+}
+
+// As part of beginning a "render pass", this begins a dynamic rendering block. Filament treats
+// dynamic rendering and static render passes mostly as interchangeable.
+void VulkanDriver::beginDynamicRendering(VulkanCommandBuffer* commandBuffer, RenderPassParams const& params,
+        VulkanFboCache::RenderPassKey const& rpKey, resource_ptr<VulkanRenderTarget> renderTarget) {
+    // At time of writing, we do not support subpasses in Filament VK. We certainly don't support them
+    // with dynamic rendering. Crash loudly.
+    assert_invariant(rpKey.subpassMask == 0 && "Subpasses are not supported in Filament VK.");
+
+    std::array<VkRenderingAttachmentInfo, MRT::MAX_SUPPORTED_RENDER_TARGET_COUNT> colorAttachments;
+    uint8_t const colorAttachmentCount =
+            renderTarget->getColorAttachmentInfos(rpKey, params, colorAttachments);
+
+    bool const hasDepth = fvkutils::isVkDepthFormat(rpKey.depthStencilFormat);
+    bool const hasStencil = fvkutils::isVkStencilFormat(rpKey.depthStencilFormat);
+    VkRenderingAttachmentInfo depth{};
+    VkRenderingAttachmentInfo stencil{};
+    if (hasDepth) {
+        depth = renderTarget->getDepthStencilAttachmentInfo(TargetBufferFlags::DEPTH, rpKey,
+            params);
+    }
+    if (hasStencil) {
+        stencil = renderTarget->getDepthStencilAttachmentInfo(TargetBufferFlags::STENCIL, rpKey,
+            params);
+    }
+    VkRenderingInfo info {
+        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+        .renderArea = {.offset = {0, 0}, .extent = renderTarget->getExtent()},
+        .layerCount = 1,
+        .viewMask = rpKey.viewCount > 1 ? (1u << rpKey.viewCount) - 1 : 0u,
+        .colorAttachmentCount = colorAttachmentCount,
+        .pColorAttachments = colorAttachments.data(),
+        .pDepthAttachment = hasDepth ? &depth : nullptr,
+        .pStencilAttachment = hasStencil ? &stencil : nullptr,
+    };
+
+    renderTarget->transformClientRectToPlatform(&info.renderArea);
+    vkCmdBeginRendering(commandBuffer->buffer(), &info);
+
+    mCurrentRenderPass = VulkanRenderPassContext{
+        .commandBuffer = commandBuffer,
+        .renderTarget = renderTarget,
+        .renderPass = nullptr,
+        .params = params,
+        .currentSubpass = 0,
+    };
+}
+
+// Despite the name, it's possible for this to use render passes OR dynamic rendering. This
+// treats both as equivalents, and performs any requisite setup for either.
 void VulkanDriver::beginRenderPass(Handle<HwRenderTarget> rth, const RenderPassParams& params) {
     FVK_SYSTRACE_SCOPE();
 
@@ -2262,7 +2392,7 @@ void VulkanDriver::beginRenderPass(Handle<HwRenderTarget> rth, const RenderPassP
     if (rt->isSwapChain()) {
         fvkmemory::resource_ptr<VulkanSwapChain> sc = mCurrentSwapChain;
         assert_invariant(sc);
-        if (sc->isFirstRenderPass()) {
+        if (UTILS_UNLIKELY(sc->isFirstRenderPass())) {
             if (!acquireNextSwapchainImage()) {
                 // We've failed to acquire the next image. Subsequent calls cannot assume the render
                 // pass exists.
@@ -2283,7 +2413,6 @@ void VulkanDriver::beginRenderPass(Handle<HwRenderTarget> rth, const RenderPassP
     // Note that retrieving the extent must come after the acquireNextSwapchainImage() above;
     // otherwise it might be 0.
     VkExtent2D const extent = rt->getExtent();
-
     assert_invariant(rt == mDefaultRenderTarget || extent.width > 0 && extent.height > 0);
 
 #if FVK_ENABLED(FVK_DEBUG_TEXTURE)
@@ -2325,9 +2454,7 @@ void VulkanDriver::beginRenderPass(Handle<HwRenderTarget> rth, const RenderPassP
         currentDepthStencilLayout = VulkanLayout::DEPTH_STENCIL_ATTACHMENT;
     }
 
-
     // Create the VkRenderPass or fetch it from cache.
-
     VulkanFboCache::RenderPassKey rpkey = rt->getRenderPassKey();
     rpkey.clear = clearVal;
     rpkey.discardStart = discardStart;
@@ -2335,104 +2462,12 @@ void VulkanDriver::beginRenderPass(Handle<HwRenderTarget> rth, const RenderPassP
     rpkey.initialDepthStencilLayout = currentDepthStencilLayout;
     rpkey.subpassMask = uint8_t(params.subpassMask);
 
-    fvkmemory::resource_ptr<VulkanRenderPass> renderPass =
-            mFramebufferCache.getRenderPass(rpkey, &mResourceManager);
-    mPipelineCache.bindRenderPass(renderPass, 0);
-
-    // Create the VkFramebuffer or fetch it from cache.
-    VulkanFboCache::FboKey fbkey = rt->getFboKey();
-    fbkey.renderPass = renderPass->getVkRenderPass();
-    fbkey.layers = 1;
-
     rt->emitBarriersBeginRenderPass(*commandBuffer);
-
-    fvkmemory::resource_ptr<VulkanFramebuffer> vkfb =
-            mFramebufferCache.getFramebuffer(fbkey, &mResourceManager, rt);
-
-    // Assign a label to the framebuffer for debugging purposes.
-
-    if (UTILS_UNLIKELY(mContext.isDebugUtilsNamesEnabled())) {
-        auto const topMarker = mCommands.getTopGroupMarker();
-        if (!topMarker.empty()) {
-            uint64_t fbVk = (uint64_t) vkfb->getVkFramebuffer();
-            uint64_t renderPassVk = (uint64_t) renderPass->getVkRenderPass();
-            mContext.getDebugUtils().setName(VK_OBJECT_TYPE_FRAMEBUFFER, fbVk, topMarker.c_str());
-            mContext.getDebugUtils().setName(VK_OBJECT_TYPE_RENDER_PASS, renderPassVk,
-                    topMarker.c_str());
-        }
-    }
 
     // The current command buffer now has references to the render target and its attachments.
     commandBuffer->acquire(rt);
-    commandBuffer->acquire(renderPass);
-    commandBuffer->acquire(vkfb);
 
-    // Populate the structures required for vkCmdBeginRenderPass.
-    VkRenderPassBeginInfo renderPassInfo {
-        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass = renderPass->getVkRenderPass(),
-        .framebuffer = vkfb->getVkFramebuffer(),
-
-        // The renderArea field constrains the LoadOp, but scissoring does not.
-        // Therefore, we do not set the scissor rect here, we only need it in draw().
-        .renderArea = { .offset = {}, .extent = extent }
-    };
-
-    rt->transformClientRectToPlatform(&renderPassInfo.renderArea);
-
-    VkClearValue clearValues[
-            MRT::MAX_SUPPORTED_RENDER_TARGET_COUNT + MRT::MAX_SUPPORTED_RENDER_TARGET_COUNT +
-            1] = {};
-    if (clearVal != TargetBufferFlags::NONE) {
-        // NOTE: clearValues must be populated in the same order as the attachments array in
-        // VulkanFboCache::getFramebuffer. Values must be provided regardless of whether Vulkan is
-        // actually clearing that particular target.
-        uint32_t colorIdx = 0;
-        for (int i = 0; i < MRT::MAX_SUPPORTED_RENDER_TARGET_COUNT; i++) {
-            if (fbkey.color[i]) {
-                VkClearValue &clearValue = clearValues[renderPassInfo.clearValueCount++];
-                // VkClearColorValue is a union the driver reads according to the attachment's
-                // format. Dispatch on the kind cached on the render target at construction time.
-                // Writing the wrong arm produces silent corruption.
-                switch (rt->getColorClearKind(colorIdx++)) {
-                    case VulkanRenderTarget::ColorClearKind::Float: {
-                        clearValue.color.float32[0] = static_cast<float>(params.clearColor[0]);
-                        clearValue.color.float32[1] = static_cast<float>(params.clearColor[1]);
-                        clearValue.color.float32[2] = static_cast<float>(params.clearColor[2]);
-                        clearValue.color.float32[3] = static_cast<float>(params.clearColor[3]);
-                        break;
-                    }
-                    case VulkanRenderTarget::ColorClearKind::SignedInt: {
-                        clearValue.color.int32[0] = static_cast<int32_t>(params.clearColor[0]);
-                        clearValue.color.int32[1] = static_cast<int32_t>(params.clearColor[1]);
-                        clearValue.color.int32[2] = static_cast<int32_t>(params.clearColor[2]);
-                        clearValue.color.int32[3] = static_cast<int32_t>(params.clearColor[3]);
-                        break;
-                    }
-                    case VulkanRenderTarget::ColorClearKind::UnsignedInt: {
-                        clearValue.color.uint32[0] = static_cast<uint32_t>(params.clearColor[0]);
-                        clearValue.color.uint32[1] = static_cast<uint32_t>(params.clearColor[1]);
-                        clearValue.color.uint32[2] = static_cast<uint32_t>(params.clearColor[2]);
-                        clearValue.color.uint32[3] = static_cast<uint32_t>(params.clearColor[3]);
-                        break;
-                    }
-                }
-            }
-        }
-        // Resolve attachments are not cleared but still have entries in the list, so skip over them.
-        for (int i = 0; i < MRT::MAX_SUPPORTED_RENDER_TARGET_COUNT; i++) {
-            if (rpkey.needsResolveMask & (1u << i)) {
-                renderPassInfo.clearValueCount++;
-            }
-        }
-        if (fbkey.depthStencil) {
-            VkClearValue &clearValue = clearValues[renderPassInfo.clearValueCount++];
-            clearValue.depthStencil = {(float) params.clearDepth, params.clearStencil};
-        }
-        renderPassInfo.pClearValues = &clearValues[0];
-    }
-
-    vkCmdBeginRenderPass(cmdbuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+    beginStaticRenderPass(commandBuffer, params, rpkey, rt, clearVal);
 
     VkViewport viewport = {
         .x = (float) params.viewport.left,
@@ -2445,14 +2480,6 @@ void VulkanDriver::beginRenderPass(Handle<HwRenderTarget> rth, const RenderPassP
 
     rt->transformViewportToPlatform(&viewport);
     vkCmdSetViewport(cmdbuffer, 0, 1, &viewport);
-
-    mCurrentRenderPass = {
-        .commandBuffer = commandBuffer,
-        .renderTarget = rt,
-        .renderPass = renderPass,
-        .params = params,
-        .currentSubpass = 0,
-    };
 }
 
 void VulkanDriver::endRenderPass(int) {
@@ -2463,6 +2490,8 @@ void VulkanDriver::endRenderPass(int) {
 
     VkCommandBuffer cmdbuffer = mCurrentRenderPass.commandBuffer->buffer();
     vkCmdEndRenderPass(cmdbuffer);
+    // TODO
+    // vkCmdEndDynamicRendering(cmdbuffer);
 
     auto rt = mCurrentRenderPass.renderTarget;
     assert_invariant(rt);
@@ -2479,6 +2508,15 @@ void VulkanDriver::endRenderPass(int) {
 }
 
 void VulkanDriver::nextSubpass(int) {
+    // TODO: at the moment, Filament VK only supports one render pass
+    // (note that isFramebufferFetchSupported is false, which prevents
+    // the use of the second subpass).
+    // As such, there is no implementation for dynamic render passes in
+    // this method.
+    // Dynamic render passes MUST be implemented to support multi-pass
+    // flows before this assertion can be removed.
+    assert_invariant(false && "Only one subpass is supported in FilamentVK.");
+
     if (skipDueToEmptyRenderPass()) {
         return;
     }
